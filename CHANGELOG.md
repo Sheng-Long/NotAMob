@@ -1,3 +1,7 @@
+# 1.0.3
+
+- New option: "Turn back on automatically."  After you hide NPC names, they come back by themselves after 10 seconds, 30 seconds or 1 minute.  The button shows the countdown, and clicking again turns them back on early.  Off by default.
+
 # 1.0.2
 
 - Fixed "NotAMob has been blocked from an action only available to the Blizzard UI" when searching in Options.  The options page is now its own panel, so its settings no longer show up in Options search.

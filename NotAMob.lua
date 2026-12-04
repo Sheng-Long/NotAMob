@@ -21,6 +21,7 @@ local DEFAULTS = {
     farOnly      = { font = false, size = false, outline = false },
     button       = { shown = true, point = "CENTER", relPoint = "CENTER", x = 0, y = -180 },
     icon         = "HUNTERSMARK",
+    autoRestore  = 0,
     nineCam      = { shown = false, point = "CENTER", relPoint = "CENTER", x = 50, y = -180 },
 }
 
@@ -93,8 +94,50 @@ local function ApplyNpcNames(values, label)
     if UpdateButton then UpdateButton() end
 end
 
-local function ToggleNpcNames()
+local AUTO_RESTORE_CHOICES = { 0, 10, 30, 60 }
+local autoRestoreTimer
+local autoRestoreEnds
+local autoRestoreDuration
+
+local function AutoRestoreLabel(seconds)
+    if seconds <= 0 then return "Never" end
+    if seconds == 60 then return "After 1 minute" end
+    return ("After %d seconds"):format(seconds)
+end
+
+local function DurationText(seconds)
+    if seconds == 60 then return "1 minute" end
+    return ("%d seconds"):format(seconds)
+end
+
+local ToggleNpcNames
+
+local function CancelAutoRestore()
+    if autoRestoreTimer then autoRestoreTimer:Cancel() end
+    autoRestoreTimer, autoRestoreEnds, autoRestoreDuration = nil, nil, nil
+    db.autoRestoreAt = nil
+end
+
+local function ScheduleAutoRestore(seconds, total)
+    if autoRestoreTimer then autoRestoreTimer:Cancel() end
+    autoRestoreEnds = GetTime() + seconds
+    autoRestoreDuration = math.max(total or seconds, seconds)
+    db.autoRestoreAt = time() + seconds
+    autoRestoreTimer = C_Timer.NewTimer(seconds, function()
+        autoRestoreTimer, autoRestoreEnds, autoRestoreDuration = nil, nil, nil
+        db.autoRestoreAt = nil
+        if NpcNamesHidden() then
+            ToggleNpcNames()
+        elseif pendingNpcNames and AllZero(pendingNpcNames.values) then
+            pendingNpcNames = nil
+        end
+        if UpdateButton then UpdateButton() end
+    end)
+end
+
+ToggleNpcNames = function()
     if NpcNamesHidden() then
+        CancelAutoRestore()
         local saved = db.savedNpcNames
         if not saved or AllZero(saved) then saved = FALLBACK_NPC_NAMES end
         ApplyNpcNames(saved, "NPC names on.")
@@ -102,7 +145,11 @@ local function ToggleNpcNames()
         db.savedNpcNames = ReadNpcNames()
         local none = {}
         for _, c in ipairs(NPC_NAME_CVARS) do none[c] = "0" end
-        ApplyNpcNames(none, "NPC names off.")
+        local seconds = db.autoRestore
+        if seconds > 0 then ScheduleAutoRestore(seconds) end
+        ApplyNpcNames(none, seconds > 0
+            and ("NPC names off for %s."):format(DurationText(seconds))
+            or "NPC names off.")
     end
 end
 
@@ -283,6 +330,11 @@ UpdateButton = function()
     button.icon:SetDesaturated(not hidden)
     button.icon:SetVertexColor(hidden and 1 or 0.75, hidden and 1 or 0.75, hidden and 1 or 0.75)
     button.glow:SetShown(hidden)
+    if hidden and autoRestoreEnds and autoRestoreEnds > GetTime() then
+        button.cooldown:SetCooldown(autoRestoreEnds - autoRestoreDuration, autoRestoreDuration)
+    else
+        button.cooldown:Clear()
+    end
     button:SetShown(db.button.shown)
     if GameTooltip:IsOwned(button) and button:GetScript("OnEnter") then
         button:GetScript("OnEnter")(button)
@@ -314,6 +366,9 @@ local function CreateButton()
     button.glow:SetBlendMode("ADD")
     button.glow:SetAllPoints()
 
+    button.cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+    button.cooldown:SetAllPoints(button.icon)
+
     button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     button:SetPushedTexture("Interface\\Buttons\\UI-Quickslot-Depress")
 
@@ -330,6 +385,10 @@ local function CreateButton()
         GameTooltip:SetText("NotAMob")
         if NpcNamesHidden() then
             GameTooltip:AddLine("NPC names: OFF", 1, 0.3, 0.3, true)
+            if autoRestoreEnds then
+                GameTooltip:AddLine(("Back on in %d seconds"):format(
+                    math.max(0, math.ceil(autoRestoreEnds - GetTime()))), 1, 0.82, 0, true)
+            end
         else
             GameTooltip:AddLine("NPC names: ON", 0.3, 1, 0.3, true)
         end
@@ -976,6 +1035,22 @@ local function BuildOptions()
             end
         end)
 
+    Dropdown("Turn back on automatically",
+        "When you hide NPC names, bring them back by themselves after this long. The button shows the countdown. Click again before then to turn them back on early.",
+        function()
+            local list = {}
+            for _, seconds in ipairs(AUTO_RESTORE_CHOICES) do
+                list[#list + 1] = { value = seconds, label = AutoRestoreLabel(seconds) }
+            end
+            return list
+        end,
+        function() return db.autoRestore end,
+        function(v)
+            db.autoRestore = v
+            if v <= 0 then CancelAutoRestore() end
+            UpdateButton()
+        end)
+
     Checkbox("Show toggle button", "The floating button that toggles NPC names. Shift-drag it to move it.",
         function() return db.button.shown end,
         function(v) db.button.shown = v; UpdateButton() end)
@@ -1269,6 +1344,7 @@ SlashCmdList.NOTAMOB = function(msg)
     elseif cmd == "reset" then
         local keep = { savedNpcNames = db.savedNpcNames, prevRange = db.prevRange, welcomed = db.welcomed,
             nineUnlocked = db.nineUnlocked, nineCam = db.nineCam }
+        CancelAutoRestore()
         wipe(db)
         for k, v in pairs(DEFAULTS) do db[k] = (type(v) == "table") and CopyTable(v) or v end
         for k, v in pairs(keep) do db[k] = v end
@@ -1295,6 +1371,8 @@ NotAMob:SetScript("OnEvent", function(_, event, arg1)
             end
             if not FONTS[db.font] then db.font = DEFAULTS.font end
             if not OUTLINES[db.outline] then db.outline = DEFAULTS.outline end
+            if db.autoRestore == true then db.autoRestore = 30 end
+            if type(db.autoRestore) ~= "number" then db.autoRestore = 0 end
             for part in pairs(DEFAULTS.farOnly) do
                 if db.farOnly[part] == nil then db.farOnly[part] = false end
             end
@@ -1313,6 +1391,13 @@ NotAMob:SetScript("OnEvent", function(_, event, arg1)
 
     elseif event == "PLAYER_LOGIN" then
         InstallHooks()
+        if db.autoRestoreAt then
+            if db.autoRestore > 0 and NpcNamesHidden() then
+                ScheduleAutoRestore(math.max(1, db.autoRestoreAt - time()), db.autoRestore)
+            else
+                db.autoRestoreAt = nil
+            end
+        end
         CreateButton()
         if db.nineCam.shown then CreateNineCam() end
         BuildOptions()
